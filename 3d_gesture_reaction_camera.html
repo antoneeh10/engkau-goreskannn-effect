@@ -1,0 +1,2258 @@
+<!DOCTYPE html>
+<html lang="id" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>3D Gesture Reaction Camera</title>
+
+  <!-- Tailwind CSS v3.4.17 -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'sans-serif'],
+            mono: ['JetBrains Mono', 'monospace'],
+          },
+          colors: {
+            hud: {
+              bg: 'rgba(10, 14, 23, 0.68)',
+              border: 'rgba(255, 255, 255, 0.14)',
+              accent: '#38bdf8',
+            }
+          },
+          animation: {
+            'pulse-fast': 'pulse 1.2s cubic-bezier(0.4, 0, 0.6, 1) infinite',
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- Google Fonts: Inter & Material Icons Outlined -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/icon?family=Material+Icons+Outlined" rel="stylesheet" />
+
+  <!-- Three.js r128 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+  <!-- MediaPipe Hands & Selfie Segmentation -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/selfie_segmentation.js" crossorigin="anonymous"></script>
+
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #05070c;
+      font-family: 'Inter', sans-serif;
+    }
+
+    /* Hidden raw video element (fed into segmentation & compositing pipeline) */
+    #webcam-video {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      object-fit: cover;
+      transform: scaleX(-1);
+      opacity: 0;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    /* Layer 1 & 2: Original Camera Background + Selective Non-Person Darkening */
+    #bg-camera-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+      z-index: 1;
+    }
+
+    /* Layer 3: Background 3D WebGL Canvas (Clouds, Back Rain, Concert Strobe Beams) */
+    #three-bg-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+      z-index: 2;
+    }
+
+    /* Layer 4: Unfiltered Natural Human Foreground Cutout (Soft Feathered Alpha Mask) */
+    #person-fg-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+      z-index: 3;
+    }
+
+    /* Layer 5: Foreground 3D WebGL Canvas (6 Pure Red Hearts, Confetti, Front Depth Rain) */
+    #three-fg-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+      z-index: 4;
+    }
+
+    /* Layer 6: 2D Hand Skeleton / Landmark HUD Canvas (mirrored to match video) */
+    #landmark-canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      pointer-events: none;
+      transform: scaleX(-1);
+      z-index: 5;
+    }
+
+    /* Screenshot Camera Flash */
+    #flash-overlay {
+      position: fixed;
+      inset: 0;
+      background: #ffffff;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 50;
+      transition: opacity 0.35s ease-out;
+    }
+
+    /* Glassmorphic HUD Styling */
+    .glass-panel {
+      background: rgba(10, 14, 24, 0.66);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
+    }
+
+    .glass-pill {
+      background: rgba(15, 23, 42, 0.62);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+    }
+
+    .hud-btn {
+      transition: all 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .hud-btn:hover:not(:disabled) {
+      transform: translateY(-1px);
+      background: rgba(30, 41, 59, 0.88);
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+    .hud-btn:active:not(:disabled) {
+      transform: scale(0.96);
+    }
+
+    /* Futuristic Corner Reticles */
+    .reticle-corner {
+      position: fixed;
+      width: 22px;
+      height: 22px;
+      border-color: rgba(56, 189, 248, 0.45);
+      pointer-events: none;
+      z-index: 5;
+    }
+  </style>
+</head>
+<body class="text-slate-100 antialiased">
+
+  <!-- Hidden Webcam Video Source -->
+  <video id="webcam-video" playsinline muted autoplay></video>
+
+  <!-- Layer 1 & 2: Camera Background + Selective Background Darkening -->
+  <canvas id="bg-camera-canvas"></canvas>
+
+  <!-- Layer 3: Background 3D Effects (Clouds, Back Rain, Concert Strobe Beams) -->
+  <canvas id="three-bg-canvas"></canvas>
+
+  <!-- Layer 4: Natural Human Foreground Cutout (Original Lighting & Color) -->
+  <canvas id="person-fg-canvas"></canvas>
+
+  <!-- Layer 5: Foreground 3D Effects (6 Red Hearts, Confetti, Front Rain Drops) -->
+  <canvas id="three-fg-canvas"></canvas>
+
+  <!-- Layer 6: 2D Hand Tracking Landmark Overlay -->
+  <canvas id="landmark-canvas"></canvas>
+
+  <!-- Screenshot Flash Overlay -->
+  <div id="flash-overlay"></div>
+
+  <!-- Futuristic Viewfinder Reticle Corners -->
+  <div class="reticle-corner top-3 left-3 border-t-2 border-l-2 rounded-tl-md"></div>
+  <div class="reticle-corner top-3 right-3 border-t-2 border-r-2 rounded-tr-md"></div>
+  <div class="reticle-corner bottom-3 left-3 border-b-2 border-l-2 rounded-bl-md"></div>
+  <div class="reticle-corner bottom-3 right-3 border-b-2 border-r-2 rounded-br-md"></div>
+
+  <!-- UI HUD Layer -->
+  <div class="fixed inset-0 z-10 flex flex-col justify-between p-3 sm:p-5 pointer-events-none">
+
+    <!-- TOP HUD BAR -->
+    <header class="flex flex-col gap-2.5 w-full max-w-6xl mx-auto">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+
+        <!-- Brand & Live Status -->
+        <div class="glass-panel rounded-2xl px-3.5 py-2 flex items-center gap-3 pointer-events-auto">
+          <div class="w-8 h-8 rounded-xl bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sky-400">
+            <span class="material-icons-outlined text-lg">view_in_ar</span>
+          </div>
+          <div>
+            <h1 class="text-xs sm:text-sm font-extrabold tracking-wider uppercase text-white leading-tight">
+              3D Gesture Reaction Camera
+            </h1>
+            <div class="flex items-center gap-2 mt-0.5">
+              <span id="cam-status-dot" class="w-2 h-2 rounded-full bg-slate-500"></span>
+              <span id="cam-status-text" class="text-[11px] font-medium text-slate-300">Kamera Standby</span>
+              <span id="fps-counter" class="hidden sm:inline-block text-[10px] font-mono text-slate-400 bg-white/5 px-1.5 py-0.2 rounded">60 FPS</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Hand Detection & Active Gesture Indicators -->
+        <div class="flex flex-wrap items-center gap-2 pointer-events-auto">
+          <!-- Left Hand Indicator -->
+          <div id="left-hand-badge" class="glass-pill rounded-xl px-3 py-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-400 transition-colors duration-200">
+            <span class="material-icons-outlined text-base">back_hand</span>
+            <span>Kiri</span>
+            <span id="left-hand-dot" class="w-1.5 h-1.5 rounded-full bg-slate-600 ml-0.5"></span>
+          </div>
+
+          <!-- Right Hand Indicator -->
+          <div id="right-hand-badge" class="glass-pill rounded-xl px-3 py-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-400 transition-colors duration-200">
+            <span class="material-icons-outlined text-base" style="transform: scaleX(-1);">back_hand</span>
+            <span>Kanan</span>
+            <span id="right-hand-dot" class="w-1.5 h-1.5 rounded-full bg-slate-600 ml-0.5"></span>
+          </div>
+
+          <!-- Active Gesture Status Pill -->
+          <div id="active-gesture-badge" class="glass-panel rounded-xl px-3.5 py-1.5 flex items-center gap-2 border border-white/15">
+            <div class="relative w-5 h-5 flex items-center justify-center">
+              <svg class="w-5 h-5 -rotate-90" viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="9" stroke="rgba(255,255,255,0.15)" stroke-width="2.5" fill="none"></circle>
+                <circle id="hold-progress-ring" cx="12" cy="12" r="9" stroke="#38bdf8" stroke-width="2.5" fill="none" stroke-dasharray="56.55" stroke-dashoffset="56.55" stroke-linecap="round"></circle>
+              </svg>
+              <span id="gesture-icon-mini" class="absolute text-[10px]">✨</span>
+            </div>
+            <div class="flex flex-col">
+              <span class="text-[9px] uppercase tracking-wider text-slate-400 leading-none">Gestur Aktif</span>
+              <span id="active-gesture-label" class="text-xs font-semibold text-white leading-tight mt-0.5">Menunggu Gestur...</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Gesture Reaction Guide Bar -->
+      <div class="flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 overflow-x-auto pb-1 pointer-events-auto">
+        <div id="guide-thumbs_down" class="glass-pill rounded-full px-2.5 py-1 flex items-center gap-1.5 text-[11px] text-slate-300 border border-transparent transition-all">
+          <span>👎🏻👎🏻</span>
+          <span class="font-medium">Storm Cloud</span>
+        </div>
+        <div id="guide-heart_hands" class="glass-pill rounded-full px-2.5 py-1 flex items-center gap-1.5 text-[11px] text-slate-300 border border-transparent transition-all">
+          <span>🫶🏻</span>
+          <span class="font-medium">6x 3D Hearts</span>
+        </div>
+        <div id="guide-rock_love" class="glass-pill rounded-full px-2.5 py-1 flex items-center gap-1.5 text-[11px] text-slate-300 border border-transparent transition-all">
+          <span>🤟🏻🤟🏻</span>
+          <span class="font-medium">Concert Strobe</span>
+        </div>
+        <div id="guide-peace_sign" class="glass-pill rounded-full px-2.5 py-1 flex items-center gap-1.5 text-[11px] text-slate-300 border border-transparent transition-all">
+          <span>✌🏻✌🏻</span>
+          <span class="font-medium">3D Confetti</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- CENTER START / ERROR PROMPT OVERLAY -->
+    <main id="welcome-overlay" class="my-auto mx-auto max-w-md w-full glass-panel rounded-3xl p-6 text-center pointer-events-auto transition-all duration-300">
+      <div class="w-14 h-14 mx-auto mb-4 rounded-2xl bg-gradient-to-tr from-sky-500/20 to-indigo-500/20 border border-sky-400/40 flex items-center justify-center text-sky-400 shadow-lg shadow-sky-500/10">
+        <span class="material-icons-outlined text-3xl">videocam</span>
+      </div>
+      <h2 class="text-lg sm:text-xl font-bold text-white mb-1.5">Aktifkan Kamera Interaktif 3D</h2>
+      <p class="text-xs sm:text-sm text-slate-300 leading-relaxed mb-5">
+        Gunakan kedua tangan Anda di depan kamera untuk memicu reaksi 3D real-time: awan badai &amp; hujan, 6 hati 3D mengambang, lampu sorot konser, dan hujan confetti.
+      </p>
+
+      <!-- Error Alert Box (Hidden by default) -->
+      <div id="error-box" class="hidden mb-4 p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-left flex items-start gap-2.5">
+        <span class="material-icons-outlined text-rose-400 text-lg mt-0.5">error_outline</span>
+        <div class="text-xs text-rose-200" id="error-message">
+          Izin kamera ditolak atau perangkat tidak ditemukan.
+        </div>
+      </div>
+
+      <button id="hero-start-btn" class="w-full py-3 px-5 rounded-2xl bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white font-semibold text-sm shadow-lg shadow-sky-500/25 flex items-center justify-center gap-2 transition-all active:scale-95">
+        <span class="material-icons-outlined text-xl">play_circle</span>
+        <span>Start Camera</span>
+      </button>
+      <p class="text-[11px] text-slate-400 mt-3">
+        Pemrosesan AI MediaPipe &amp; WebGL berjalan 100% lokal di browser Anda.
+      </p>
+    </main>
+
+    <!-- Toast Notification Banner -->
+    <div id="toast-banner" class="fixed bottom-24 left-1/2 -translate-x-1/2 glass-panel rounded-full px-4 py-2 text-xs font-medium text-white opacity-0 pointer-events-none transition-all duration-300 z-30 flex items-center gap-2">
+      <span class="material-icons-outlined text-sm text-sky-400" id="toast-icon">info</span>
+      <span id="toast-text">Notifikasi</span>
+    </div>
+
+    <!-- BOTTOM CONTROL DOCK -->
+    <footer class="w-full max-w-3xl mx-auto flex justify-center pointer-events-auto">
+      <div class="glass-panel rounded-2xl p-2 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
+
+        <!-- Start / Stop Camera -->
+        <button id="btn-camera" class="hud-btn rounded-xl px-3.5 py-2.5 bg-sky-500/20 border border-sky-400/40 text-sky-300 font-semibold text-xs flex items-center gap-1.5">
+          <span class="material-icons-outlined text-lg" id="btn-camera-icon">videocam</span>
+          <span id="btn-camera-label">Start Camera</span>
+        </button>
+
+        <!-- Screenshot -->
+        <button id="btn-screenshot" disabled class="hud-btn rounded-xl px-3 py-2.5 glass-pill text-slate-200 disabled:opacity-40 disabled:pointer-events-none text-xs font-medium flex items-center gap-1.5" title="Ambil Screenshot (PNG)">
+          <span class="material-icons-outlined text-lg text-emerald-400">photo_camera</span>
+          <span class="hidden sm:inline">Screenshot</span>
+        </button>
+
+        <!-- Toggle Hand Skeleton HUD -->
+        <button id="btn-skeleton" class="hud-btn rounded-xl px-3 py-2.5 glass-pill text-sky-300 border-sky-400/30 text-xs font-medium flex items-center gap-1.5" title="Tampilkan/Sembunyikan Tracking Tangan">
+          <span class="material-icons-outlined text-lg" id="btn-skeleton-icon">hub</span>
+          <span class="hidden md:inline">Tracking HUD</span>
+        </button>
+
+        <!-- Mute / Unmute Audio SFX -->
+        <button id="btn-audio" class="hud-btn rounded-xl px-3 py-2.5 glass-pill text-slate-200 text-xs font-medium flex items-center gap-1.5" title="Mute / Unmute Efek Suara">
+          <span class="material-icons-outlined text-lg text-amber-400" id="btn-audio-icon">volume_up</span>
+          <span class="hidden sm:inline" id="btn-audio-label">SFX On</span>
+        </button>
+
+        <!-- Reset Effects -->
+        <button id="btn-reset" class="hud-btn rounded-xl px-3 py-2.5 glass-pill text-slate-200 text-xs font-medium flex items-center gap-1.5" title="Reset Semua Efek 3D">
+          <span class="material-icons-outlined text-lg text-rose-400">restart_alt</span>
+          <span class="hidden sm:inline">Reset</span>
+        </button>
+
+        <!-- Fullscreen -->
+        <button id="btn-fullscreen" class="hud-btn rounded-xl p-2.5 glass-pill text-slate-200 text-xs font-medium flex items-center justify-center" title="Layar Penuh">
+          <span class="material-icons-outlined text-lg" id="btn-fullscreen-icon">fullscreen</span>
+        </button>
+
+      </div>
+    </footer>
+  </div>
+
+  <script>
+    /**
+     * ============================================================================
+     * 3D GESTURE REACTION CAMERA
+     * Real-time MediaPipe Hands + Selfie Segmentation + Dual-Layer Three.js WebGL
+     * ============================================================================
+     */
+
+    // ---------------------------------------------------------------------------
+    // 1. DOM REFERENCES & GLOBAL STATE
+    // ---------------------------------------------------------------------------
+    const DOM = {
+      video: document.getElementById('webcam-video'),
+      bgCameraCanvas: document.getElementById('bg-camera-canvas'),
+      threeBgCanvas: document.getElementById('three-bg-canvas'),
+      personFgCanvas: document.getElementById('person-fg-canvas'),
+      threeFgCanvas: document.getElementById('three-fg-canvas'),
+      landmarkCanvas: document.getElementById('landmark-canvas'),
+      flash: document.getElementById('flash-overlay'),
+      welcomeOverlay: document.getElementById('welcome-overlay'),
+      errorBox: document.getElementById('error-box'),
+      errorMessage: document.getElementById('error-message'),
+      heroStartBtn: document.getElementById('hero-start-btn'),
+      btnCamera: document.getElementById('btn-camera'),
+      btnCameraIcon: document.getElementById('btn-camera-icon'),
+      btnCameraLabel: document.getElementById('btn-camera-label'),
+      btnScreenshot: document.getElementById('btn-screenshot'),
+      btnSkeleton: document.getElementById('btn-skeleton'),
+      btnSkeletonIcon: document.getElementById('btn-skeleton-icon'),
+      btnAudio: document.getElementById('btn-audio'),
+      btnAudioIcon: document.getElementById('btn-audio-icon'),
+      btnAudioLabel: document.getElementById('btn-audio-label'),
+      btnReset: document.getElementById('btn-reset'),
+      btnFullscreen: document.getElementById('btn-fullscreen'),
+      btnFullscreenIcon: document.getElementById('btn-fullscreen-icon'),
+      camStatusDot: document.getElementById('cam-status-dot'),
+      camStatusText: document.getElementById('cam-status-text'),
+      fpsCounter: document.getElementById('fps-counter'),
+      leftHandBadge: document.getElementById('left-hand-badge'),
+      leftHandDot: document.getElementById('left-hand-dot'),
+      rightHandBadge: document.getElementById('right-hand-badge'),
+      rightHandDot: document.getElementById('right-hand-dot'),
+      activeGestureLabel: document.getElementById('active-gesture-label'),
+      gestureIconMini: document.getElementById('gesture-icon-mini'),
+      holdProgressRing: document.getElementById('hold-progress-ring'),
+      toastBanner: document.getElementById('toast-banner'),
+      toastIcon: document.getElementById('toast-icon'),
+      toastText: document.getElementById('toast-text'),
+    };
+
+    const APP_STATE = {
+      isCameraRunning: false,
+      isProcessingFrame: false,
+      showSkeletonHUD: true,
+      isAudioEnabled: true,
+      stream: null,
+
+      // Hand tracking state
+      leftHandDetected: false,
+      rightHandDetected: false,
+      lastHandsSeenTime: 0,
+      handsCenterNorm: { x: 0.5, y: 0.5 },
+      headTargetNorm: { x: 0.5, y: 0.16 },
+
+      // Gesture state machine (Debounce + Hold + Anti-retrigger + Cooldown)
+      candidateGesture: null,
+      candidateHoldStart: 0,
+      activeReaction: null,
+      isGestureStillHeld: false,
+      lastTriggerTimestamp: 0,
+      gestureLostTimestamp: 0,
+
+      // Tuning constants (ms)
+      HOLD_TO_TRIGGER_MS: 380,
+      COOLDOWN_MS: 850,
+      GRACE_PERIOD_MS: 450,
+    };
+
+    const GESTURE_META = {
+      thumbs_down: { label: 'Storm Cloud & Rain', icon: '👎🏻' },
+      heart_hands: { label: '6x Pure Red Hearts', icon: '🫶🏻' },
+      rock_love:   { label: 'Concert Strobe Light', icon: '🤟🏻' },
+      peace_sign:  { label: '3D Confetti Party', icon: '✌🏻' },
+    };
+
+    let toastTimeout = null;
+    function showToast(message, icon = 'info') {
+      DOM.toastText.textContent = message;
+      DOM.toastIcon.textContent = icon;
+      DOM.toastBanner.classList.remove('opacity-0', 'translate-y-2');
+      DOM.toastBanner.classList.add('opacity-100', 'translate-y-0');
+      clearTimeout(toastTimeout);
+      toastTimeout = setTimeout(() => {
+        DOM.toastBanner.classList.add('opacity-0', 'translate-y-2');
+        DOM.toastBanner.classList.remove('opacity-100', 'translate-y-0');
+      }, 2400);
+    }
+
+    // ---------------------------------------------------------------------------
+    // 2. PROCEDURAL WEB AUDIO SOUND ENGINE (Zero External Audio URLs)
+    // ---------------------------------------------------------------------------
+    class SoundEngine {
+      constructor() {
+        this.ctx = null;
+        this.rainNode = null;
+        this.rainGain = null;
+        this.strobeInterval = null;
+      }
+
+      ensureContext() {
+        if (!this.ctx) {
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (AudioCtx) this.ctx = new AudioCtx();
+        }
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume();
+        }
+      }
+
+      stopLoopingSounds() {
+        if (this.rainGain && this.ctx) {
+          try {
+            this.rainGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.15);
+            setTimeout(() => {
+              if (this.rainNode) {
+                try { this.rainNode.stop(); } catch (e) {}
+                this.rainNode.disconnect();
+                this.rainNode = null;
+              }
+            }, 350);
+          } catch (e) {}
+        }
+        if (this.strobeInterval) {
+          clearInterval(this.strobeInterval);
+          this.strobeInterval = null;
+        }
+      }
+
+      playThunderAndRain() {
+        if (!APP_STATE.isAudioEnabled) return;
+        this.ensureContext();
+        this.stopLoopingSounds();
+        if (!this.ctx) return;
+
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(75, now);
+        osc.frequency.exponentialRampToValueAtTime(26, now + 1.1);
+
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(160, now);
+
+        gain.gain.setValueAtTime(0.28, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 1.3);
+
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 1.35);
+
+        const bufferSize = this.ctx.sampleRate * 2;
+        const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = buffer;
+        noise.loop = true;
+
+        const rainFilter = this.ctx.createBiquadFilter();
+        rainFilter.type = 'bandpass';
+        rainFilter.frequency.setValueAtTime(1100, now);
+        rainFilter.Q.setValueAtTime(0.7, now);
+
+        const rainGain = this.ctx.createGain();
+        rainGain.gain.setValueAtTime(0.001, now);
+        rainGain.gain.setTargetAtTime(0.06, now, 0.3);
+
+        noise.connect(rainFilter);
+        rainFilter.connect(rainGain);
+        rainGain.connect(this.ctx.destination);
+        noise.start(now);
+
+        this.rainNode = noise;
+        this.rainGain = rainGain;
+      }
+
+      playHeartChime() {
+        if (!APP_STATE.isAudioEnabled) return;
+        this.ensureContext();
+        if (!this.ctx) return;
+
+        const notes = [523.25, 659.25, 783.99, 1046.5];
+        const now = this.ctx.currentTime;
+        notes.forEach((freq, idx) => {
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now + idx * 0.065);
+
+          gain.gain.setValueAtTime(0.001, now + idx * 0.065);
+          gain.gain.linearRampToValueAtTime(0.11, now + idx * 0.065 + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.0008, now + idx * 0.065 + 0.65);
+
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(now + idx * 0.065);
+          osc.stop(now + idx * 0.065 + 0.7);
+        });
+      }
+
+      startConcertSynth() {
+        if (!APP_STATE.isAudioEnabled) return;
+        this.ensureContext();
+        this.stopLoopingSounds();
+        if (!this.ctx) return;
+
+        const triggerPulse = () => {
+          if (!APP_STATE.isAudioEnabled || APP_STATE.activeReaction !== 'rock_love') return;
+          const now = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(110, now);
+          osc.frequency.exponentialRampToValueAtTime(42, now + 0.16);
+
+          gain.gain.setValueAtTime(0.22, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(now);
+          osc.stop(now + 0.2);
+        };
+
+        triggerPulse();
+        this.strobeInterval = setInterval(triggerPulse, 260);
+      }
+
+      playConfettiPop() {
+        if (!APP_STATE.isAudioEnabled) return;
+        this.ensureContext();
+        if (!this.ctx) return;
+
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(220, now);
+        osc.frequency.exponentialRampToValueAtTime(640, now + 0.14);
+
+        gain.gain.setValueAtTime(0.22, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
+
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.28);
+      }
+    }
+
+    const sfx = new SoundEngine();
+
+    // ---------------------------------------------------------------------------
+    // 3. PERSON SEGMENTATION & MULTI-LAYER COMPOSITOR (7-LAYER ARCHITECTURE)
+    // ---------------------------------------------------------------------------
+    class LayerCompositor {
+      constructor() {
+        this.bgCtx = DOM.bgCameraCanvas.getContext('2d', { alpha: false });
+        this.fgCtx = DOM.personFgCanvas.getContext('2d', { alpha: true });
+
+        this.maskCanvas = document.createElement('canvas');
+        this.maskCtx = this.maskCanvas.getContext('2d');
+        this.maskCanvas.width = 256;
+        this.maskCanvas.height = 144;
+
+        this.hasMask = false;
+        this.bgDarkenAlpha = 0;
+        this.targetBgDarkenAlpha = 0;
+      }
+
+      resize(w, h) {
+        DOM.bgCameraCanvas.width = w;
+        DOM.bgCameraCanvas.height = h;
+        DOM.personFgCanvas.width = w;
+        DOM.personFgCanvas.height = h;
+      }
+
+      updateMask(segmentationMask) {
+        if (!segmentationMask) return;
+        this.maskCtx.save();
+        this.maskCtx.clearRect(0, 0, this.maskCanvas.width, this.maskCanvas.height);
+        this.maskCtx.filter = 'blur(3.5px)';
+        this.maskCtx.translate(this.maskCanvas.width, 0);
+        this.maskCtx.scale(-1, 1);
+        this.maskCtx.drawImage(segmentationMask, 0, 0, this.maskCanvas.width, this.maskCanvas.height);
+        this.maskCtx.restore();
+        this.hasMask = true;
+      }
+
+      setBackgroundDarkness(targetAlpha) {
+        this.targetBgDarkenAlpha = targetAlpha;
+      }
+
+      drawMirroredCoverVideo(ctx, w, h) {
+        const vw = DOM.video.videoWidth || 1280;
+        const vh = DOM.video.videoHeight || 720;
+        const videoAspect = vw / vh;
+        const screenAspect = w / h;
+
+        let drawW = w, drawH = h, offsetX = 0, offsetY = 0;
+        if (screenAspect > videoAspect) {
+          drawH = w / videoAspect;
+          offsetY = (h - drawH) * 0.5;
+        } else {
+          drawW = h * videoAspect;
+          offsetX = (w - drawW) * 0.5;
+        }
+
+        ctx.save();
+        ctx.translate(w, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(DOM.video, offsetX, offsetY, drawW, drawH);
+        ctx.restore();
+      }
+
+      render(w, h) {
+        this.bgDarkenAlpha += (this.targetBgDarkenAlpha - this.bgDarkenAlpha) * 0.08;
+
+        this.bgCtx.clearRect(0, 0, w, h);
+        if (APP_STATE.isCameraRunning && DOM.video.readyState >= 2) {
+          this.drawMirroredCoverVideo(this.bgCtx, w, h);
+        } else {
+          this.bgCtx.fillStyle = '#05070c';
+          this.bgCtx.fillRect(0, 0, w, h);
+        }
+
+        if (this.bgDarkenAlpha > 0.005) {
+          this.bgCtx.fillStyle = `rgba(4, 7, 15, ${this.bgDarkenAlpha.toFixed(3)})`;
+          this.bgCtx.fillRect(0, 0, w, h);
+        }
+
+        this.fgCtx.clearRect(0, 0, w, h);
+        if (APP_STATE.isCameraRunning && DOM.video.readyState >= 2 && this.hasMask) {
+          this.fgCtx.save();
+          this.fgCtx.globalCompositeOperation = 'source-over';
+          this.fgCtx.drawImage(this.maskCanvas, 0, 0, w, h);
+          this.fgCtx.globalCompositeOperation = 'source-in';
+          this.drawMirroredCoverVideo(this.fgCtx, w, h);
+          this.fgCtx.restore();
+        }
+      }
+    }
+
+    const compositor = new LayerCompositor();
+
+    // ---------------------------------------------------------------------------
+    // 4. DUAL-LAYER THREE.JS 3D VISUAL EFFECTS ENGINE
+    //    - bgRenderer (Layer 3): Clouds, Back Rain, Concert Strobe Beams
+    //    - fgRenderer (Layer 5): 6 Pure Red Hearts, Confetti, Front Rain Drops
+    // ---------------------------------------------------------------------------
+    class DualLayerReaction3DEngine {
+      constructor(bgCanvas, fgCanvas) {
+        this.bgCanvas = bgCanvas;
+        this.fgCanvas = fgCanvas;
+
+        const cores = navigator.hardwareConcurrency || 4;
+        const mem = navigator.deviceMemory || 4;
+        this.qualityScale = (cores <= 4 || mem <= 4) ? 0.72 : 1.0;
+
+        this.bgScene = new THREE.Scene();
+        this.fgScene = new THREE.Scene();
+        this.camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 100);
+        this.camera.position.set(0, 0, 12);
+
+        const maxDpr = this.qualityScale < 1 ? 1.25 : 1.75;
+        const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
+
+        this.bgRenderer = new THREE.WebGLRenderer({
+          canvas: bgCanvas,
+          alpha: true,
+          antialias: this.qualityScale >= 1,
+          powerPreference: 'high-performance',
+          preserveDrawingBuffer: true,
+        });
+        this.bgRenderer.setPixelRatio(dpr);
+        this.bgRenderer.setSize(window.innerWidth, window.innerHeight);
+        this.bgRenderer.outputEncoding = THREE.sRGBEncoding;
+
+        this.fgRenderer = new THREE.WebGLRenderer({
+          canvas: fgCanvas,
+          alpha: true,
+          antialias: this.qualityScale >= 1,
+          powerPreference: 'high-performance',
+          preserveDrawingBuffer: true,
+        });
+        this.fgRenderer.setPixelRatio(dpr);
+        this.fgRenderer.setSize(window.innerWidth, window.innerHeight);
+        this.fgRenderer.outputEncoding = THREE.sRGBEncoding;
+
+        this.clock = new THREE.Clock();
+        this.dummy = new THREE.Object3D();
+
+        this.setupLights();
+        this.buildFullScreenStormCloud();
+        this.buildDualDepthRainPool();
+        this.buildSharedHeartResources();
+        this.buildConcertStrobe();
+        this.buildConfettiPool();
+
+        this.stormIntensity = 0;
+        this.targetStormIntensity = 0;
+        this.strobeState = 'idle'; // 'idle' | 'active' | 'persisting'
+        this.strobePersistTimer = 0;
+        this.strobePersistDuration = 2.5;
+        this.strobeTimer = 0;
+
+        window.addEventListener('resize', () => this.onResize());
+      }
+
+      onResize() {
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        this.camera.aspect = w / h;
+        this.camera.updateProjectionMatrix();
+        this.bgRenderer.setSize(w, h);
+        this.fgRenderer.setSize(w, h);
+        compositor.resize(w, h);
+        this.updateCloudLayout();
+      }
+
+      setupLights() {
+        // Background Scene Lights (Layer 3: Storm Cloud & Back Rain)
+        const bgAmbient = new THREE.AmbientLight(0xdbeafe, 0.72);
+        this.bgScene.add(bgAmbient);
+
+        const bgTopKey = new THREE.DirectionalLight(0xf8fafc, 1.35);
+        bgTopKey.position.set(0, 12, 6);
+        this.bgScene.add(bgTopKey);
+
+        const bgRimLight = new THREE.DirectionalLight(0x94a3b8, 0.75);
+        bgRimLight.position.set(-8, -4, 5);
+        this.bgScene.add(bgRimLight);
+
+        // Foreground Scene Lights (Layer 5: 6 Matte-Satin Red Hearts & Confetti)
+        const fgAmbient = new THREE.AmbientLight(0xffffff, 0.85);
+        this.fgScene.add(fgAmbient);
+
+        const fgKey = new THREE.DirectionalLight(0xfff1f2, 1.15);
+        fgKey.position.set(4, 9, 10);
+        this.fgScene.add(fgKey);
+
+        const fgFill = new THREE.DirectionalLight(0xfecdd3, 0.55);
+        fgFill.position.set(-6, -3, 7);
+        this.fgScene.add(fgFill);
+      }
+
+      screenToWorld(normX, normY, zPlane = 0) {
+        const ndcX = (normX * 2) - 1;
+        const ndcY = -(normY * 2) + 1;
+        const vec = new THREE.Vector3(ndcX, ndcY, 0.5);
+        vec.unproject(this.camera);
+        const dir = vec.sub(this.camera.position).normalize();
+        const distance = (zPlane - this.camera.position.z) / dir.z;
+        return this.camera.position.clone().add(dir.multiplyScalar(distance));
+      }
+
+      getVisibleDimensionsAtZ(zPlane = 0) {
+        const dist = Math.abs(this.camera.position.z - zPlane);
+        const vFov = THREE.MathUtils.degToRad(this.camera.fov);
+        const height = 2 * Math.tan(vFov / 2) * dist;
+        const width = height * this.camera.aspect;
+        return { width, height };
+      }
+
+      easeOutCubic(x) {
+        const c = Math.max(0, Math.min(1, x));
+        return 1 - Math.pow(1 - c, 3);
+      }
+
+      easeInOutCubic(x) {
+        const c = Math.max(0, Math.min(1, x));
+        return c < 0.5 ? 4 * c * c * c : 1 - Math.pow(-2 * c + 2, 3) / 2;
+      }
+
+      smoothRange(t, start, end) {
+        if (end <= start) return t >= start ? 1 : 0;
+        return this.easeInOutCubic((t - start) / (end - start));
+      }
+
+      shortestAngleLerp(a, b, t) {
+        const diff = ((b - a + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+        return a + diff * t;
+      }
+
+      // -----------------------------------------------------------------------
+      // EFFECT 1: 👎🏻👎🏻 FULL-SCREEN LIGHT GRAY STORM CLOUD & DUAL-DEPTH RAIN
+      // -----------------------------------------------------------------------
+      buildFullScreenStormCloud() {
+        this.stormGroup = new THREE.Group();
+        this.stormGroup.visible = false;
+        this.bgScene.add(this.stormGroup);
+
+        const geo = new THREE.IcosahedronGeometry(1.0, 2);
+        const pos = geo.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          const vx = pos.getX(i);
+          const vy = pos.getY(i);
+          const vz = pos.getZ(i);
+          const n = Math.sin(vx * 3.1 + vy * 2.4) * 0.08 + Math.cos(vz * 2.8) * 0.06;
+          pos.setXYZ(i, vx * (1 + n), vy * (1 + n * 0.7), vz * (1 + n));
+        }
+        geo.computeVertexNormals();
+
+        const lightGrayTones = [0xe2e8f0, 0xcbd5e1, 0xd8e1eb, 0xf1f5f9, 0x94a3b8];
+        this.cloudMaterials = lightGrayTones.map((hex, idx) => new THREE.MeshStandardMaterial({
+          color: hex,
+          roughness: 0.92,
+          metalness: 0.02,
+          emissive: 0x334155,
+          emissiveIntensity: idx === 0 ? 0.25 : 0.14,
+          transparent: true,
+          opacity: 0.0,
+        }));
+
+        this.cloudPuffs = [];
+        const puffCount = this.qualityScale < 1 ? 26 : 38;
+        for (let i = 0; i < puffCount; i++) {
+          const layer = i % 3;
+          const tNorm = i / (puffCount - 1);
+          const mat = this.cloudMaterials[(i + layer) % this.cloudMaterials.length];
+          const mesh = new THREE.Mesh(geo, mat);
+
+          const baseScaleX = 1.65 + (i % 5) * 0.38;
+          const baseScaleY = 0.72 + (i % 4) * 0.16;
+          const baseScaleZ = 0.95 + (i % 3) * 0.28;
+          mesh.scale.set(baseScaleX, baseScaleY, baseScaleZ);
+
+          this.stormGroup.add(mesh);
+          this.cloudPuffs.push({
+            mesh,
+            tNorm,
+            layer,
+            baseScaleX,
+            baseScaleY,
+            baseScaleZ,
+            phase: i * 0.67,
+            driftSpeed: 0.25 + (i % 4) * 0.07,
+          });
+        }
+
+        this.updateCloudLayout();
+      }
+
+      updateCloudLayout() {
+        if (!this.cloudPuffs) return;
+        const { width, height } = this.getVisibleDimensionsAtZ(-2.2);
+        const spanW = width * 1.18;
+        const topEdgeY = height * 0.5;
+
+        for (let i = 0; i < this.cloudPuffs.length; i++) {
+          const p = this.cloudPuffs[i];
+          const x = (p.tNorm - 0.5) * spanW + Math.sin(p.phase) * 0.25;
+          const yOffset = p.layer === 0 ? -0.15 : (p.layer === 1 ? -0.58 : -0.95);
+          const y = topEdgeY + yOffset + Math.cos(p.phase * 1.3) * 0.12;
+          const z = -2.6 + p.layer * 0.45;
+          p.basePos = new THREE.Vector3(x, y, z);
+          p.mesh.position.copy(p.basePos);
+        }
+      }
+
+      buildDualDepthRainPool() {
+        const dropGeo = new THREE.CylinderGeometry(0.012, 0.022, 0.65, 5, 1, true);
+
+        const bgCount = Math.floor(240 * this.qualityScale);
+        const bgMat = new THREE.MeshBasicMaterial({
+          color: 0xbae6fd,
+          transparent: true,
+          opacity: 0.48,
+          depthWrite: false,
+        });
+        this.bgRainMesh = new THREE.InstancedMesh(dropGeo, bgMat, bgCount);
+        this.bgRainMesh.visible = false;
+        this.bgRainMesh.frustumCulled = false;
+        this.bgScene.add(this.bgRainMesh);
+
+        this.bgRainDrops = [];
+        for (let i = 0; i < bgCount; i++) {
+          this.bgRainDrops.push({
+            x: (Math.random() - 0.5) * 24,
+            y: (Math.random() - 0.5) * 16,
+            z: -3.5 + Math.random() * 2.5,
+            speed: 13 + Math.random() * 11,
+            scaleX: 0.65 + Math.random() * 0.55,
+            scaleY: 0.70 + Math.random() * 0.85,
+          });
+        }
+
+        const fgCount = Math.floor(75 * this.qualityScale);
+        const fgMat = new THREE.MeshBasicMaterial({
+          color: 0xe0f2fe,
+          transparent: true,
+          opacity: 0.36,
+          depthWrite: false,
+        });
+        this.fgRainMesh = new THREE.InstancedMesh(dropGeo, fgMat, fgCount);
+        this.fgRainMesh.visible = false;
+        this.fgRainMesh.frustumCulled = false;
+        this.fgScene.add(this.fgRainMesh);
+
+        this.fgRainDrops = [];
+        for (let i = 0; i < fgCount; i++) {
+          this.fgRainDrops.push({
+            x: (Math.random() - 0.5) * 20,
+            y: (Math.random() - 0.5) * 14,
+            z: 1.5 + Math.random() * 3.0,
+            speed: 16 + Math.random() * 12,
+            scaleX: 0.85 + Math.random() * 0.65,
+            scaleY: 0.85 + Math.random() * 0.90,
+          });
+        }
+      }
+
+      triggerStorm() {
+        this.targetStormIntensity = 1.0;
+        this.stormGroup.visible = true;
+        this.bgRainMesh.visible = true;
+        this.fgRainMesh.visible = true;
+        compositor.setBackgroundDarkness(0.55);
+      }
+
+      // -----------------------------------------------------------------------
+      // EFFECT 2: 🫶🏻 EXACTLY 6 MATTE-SATIN PURE RED 3D HEARTS (OBJECT POOLED)
+      // -----------------------------------------------------------------------
+      buildSharedHeartResources() {
+        const heartShape = new THREE.Shape();
+        const x = 0, y = 0;
+        heartShape.moveTo(x, y + 0.35);
+        heartShape.bezierCurveTo(x, y + 0.35, x - 0.06, y, x - 0.35, y);
+        heartShape.bezierCurveTo(x - 0.75, y, x - 0.75, y + 0.45, x - 0.75, y + 0.45);
+        heartShape.bezierCurveTo(x - 0.75, y + 0.72, x - 0.45, y + 0.98, x, y + 1.25);
+        heartShape.bezierCurveTo(x + 0.45, y + 0.98, x + 0.75, y + 0.72, x + 0.75, y + 0.45);
+        heartShape.bezierCurveTo(x + 0.75, y + 0.45, x + 0.75, y, x + 0.35, y);
+        heartShape.bezierCurveTo(x + 0.14, y, x, y + 0.35, x, y + 0.35);
+
+        this.heartGeo = new THREE.ExtrudeGeometry(heartShape, {
+          depth: 0.34,
+          bevelEnabled: true,
+          bevelSegments: 8,
+          steps: 2,
+          bevelSize: 0.13,
+          bevelThickness: 0.14,
+          curveSegments: 24,
+        });
+        this.heartGeo.center();
+        this.heartGeo.rotateZ(Math.PI);
+
+        const pureRedTones = [0xdc2626, 0xb91c1c, 0xef4444, 0xc81e1e, 0xdc2626, 0xb91c1c];
+        this.heartPool = [];
+
+        for (let i = 0; i < 6; i++) {
+          const mat = new THREE.MeshStandardMaterial({
+            color: pureRedTones[i],
+            emissive: 0x7f1d1d,
+            emissiveIntensity: 0.18,
+            roughness: 0.48,
+            metalness: 0.04,
+            transparent: true,
+            opacity: 1.0,
+          });
+          const mesh = new THREE.Mesh(this.heartGeo, mat);
+          mesh.visible = false;
+          this.fgScene.add(mesh);
+
+          this.heartPool.push({
+            mesh,
+            mat,
+            active: false,
+            vx: 0,
+            vy: 0,
+            vz: 0,
+            rotSpeed: 0,
+            swayPhase: 0,
+            age: 0,
+            maxAge: 2.6,
+            maxScale: 0.56,
+          });
+        }
+      }
+
+      spawnSixRedHearts(centerNormX, centerNormY) {
+        const origin = this.screenToWorld(centerNormX, centerNormY, 2.2);
+
+        for (let i = 0; i < 6; i++) {
+          const item = this.heartPool[i];
+          const spreadFactor = (i - 2.5) / 2.5;
+          const angle = spreadFactor * 0.65 + (Math.random() - 0.5) * 0.15;
+
+          item.mesh.position.set(
+            origin.x + spreadFactor * 0.45,
+            origin.y + (Math.random() - 0.5) * 0.25,
+            origin.z + (i % 2 === 0 ? 0.2 : -0.15)
+          );
+          item.mesh.rotation.set(0.08, (Math.random() - 0.5) * 0.4, 0);
+          item.mesh.scale.setScalar(0.01);
+          item.mat.opacity = 1.0;
+          item.mesh.visible = true;
+
+          item.active = true;
+          item.vx = Math.sin(angle) * 2.1 + spreadFactor * 0.55;
+          item.vy = 2.6 + (i % 3) * 0.45;
+          item.vz = 0.45 + (i % 2) * 0.3;
+          item.rotSpeed = (i % 2 === 0 ? 1 : -1) * (1.2 + (i % 3) * 0.35);
+          item.swayPhase = i * 1.1;
+          item.age = 0;
+          item.maxAge = 2.5 + (i % 3) * 0.22;
+          item.maxScale = 0.52 + (i % 2) * 0.08;
+        }
+      }
+
+      clearHearts() {
+        if (!this.heartPool) return;
+        for (let i = 0; i < this.heartPool.length; i++) {
+          this.heartPool[i].active = false;
+          this.heartPool[i].mesh.visible = false;
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // EFFECT 3: 🤟🏻🤟🏻 STROBE — FAST UPWARD BURST (~0.3s) & 2.5s PERSISTENCE
+      // -----------------------------------------------------------------------
+      buildConcertStrobe() {
+        this.strobeGroup = new THREE.Group();
+        this.strobeGroup.visible = false;
+        this.bgScene.add(this.strobeGroup);
+
+        this.targetStrobeFade = 0;
+        this.strobeMasterFade = 0;
+        this.globalBurstEnergy = 0;
+        this.nextGlobalBurstTime = 0.90;
+
+        this.portalRoot = new THREE.Group();
+        this.portalRoot.position.set(0, -0.35, -4.4);
+        this.strobeGroup.add(this.portalRoot);
+
+        // 1. Soft Central Portal Orb Shader (Moderate, non-blinding glow)
+        const portalGeo = new THREE.PlaneGeometry(24, 24);
+        this.portalMat = new THREE.ShaderMaterial({
+          uniforms: {
+            uTime: { value: 0 },
+            uFade: { value: 0 },
+            uBurst: { value: 0 },
+            uOrbPresence: { value: 0 },
+            uColorMix: { value: 0 },
+            uWaveStrength: { value: 0 },
+            uBurstColor: { value: new THREE.Color(0x38bdf8) },
+          },
+          vertexShader: `
+            varying vec2 vUv;
+            void main() {
+              vUv = uv;
+              gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+            }
+          `,
+          fragmentShader: `
+            uniform float uTime;
+            uniform float uFade;
+            uniform float uBurst;
+            uniform float uOrbPresence;
+            uniform float uColorMix;
+            uniform float uWaveStrength;
+            uniform vec3 uBurstColor;
+            varying vec2 vUv;
+
+            void main() {
+              vec2 p = (vUv - 0.5) * 2.0;
+              float dist = length(p);
+              float angle = atan(p.y, p.x);
+
+              vec3 baseCyan = vec3(0.22, 0.74, 0.97);
+              vec3 baseBlue = vec3(0.23, 0.51, 0.96);
+              vec3 baseViolet = vec3(0.55, 0.36, 0.96);
+              vec3 basePink = vec3(0.92, 0.32, 0.68);
+              vec3 coolWhite = vec3(0.88, 0.93, 1.0);
+
+              float swirl = sin(angle * 4.0 + uTime * 1.4 - dist * 5.0) * 0.5 + 0.5;
+              vec3 spectrum = mix(baseBlue, baseViolet, swirl);
+              spectrum = mix(spectrum, baseCyan, sin(angle * 3.0 - uTime * 1.1) * 0.5 + 0.5);
+              spectrum = mix(spectrum, basePink, cos(angle * 5.0 + uTime * 1.6) * 0.35 + 0.35);
+
+              vec3 activeColor = mix(mix(coolWhite, baseBlue, 0.45), spectrum, uColorMix);
+
+              float core = exp(-dist * 7.5) * 0.55 * uOrbPresence;
+              float midGlow = exp(-dist * 3.2) * 0.34 * uOrbPresence;
+              float outerAura = exp(-dist * 1.35) * 0.22 * uOrbPresence;
+
+              float wavePos = fract(uTime * 0.55);
+              float waveRing = smoothstep(0.14, 0.0, abs(dist - wavePos * 1.15)) * (1.0 - wavePos);
+              waveRing *= 0.28 * uWaveStrength;
+
+              float rays = pow(max(0.0, cos(angle * 10.0 + uTime * 1.2)), 4.0);
+              float rayGlow = rays * exp(-dist * 2.2) * 0.20 * uWaveStrength;
+
+              vec3 finalCol = activeColor * (midGlow + outerAura + rayGlow)
+                            + mix(coolWhite, activeColor, 0.5) * core
+                            + mix(activeColor, uBurstColor, 0.5) * (waveRing + uBurst * exp(-dist * 2.8) * 0.32);
+
+              float alpha = clamp((core + midGlow + outerAura + waveRing + rayGlow + uBurst * 0.18) * uFade, 0.0, 0.72);
+              gl_FragColor = vec4(finalCol, alpha);
+            }
+          `,
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+
+        this.portalMesh = new THREE.Mesh(portalGeo, this.portalMat);
+        this.portalRoot.add(this.portalMesh);
+
+        // 2. Soft Rotating Energy Ring
+        const ringGeo = new THREE.RingGeometry(1.45, 1.56, 48);
+        this.innerRingMat = new THREE.MeshBasicMaterial({
+          color: 0x7dd3fc,
+          transparent: true,
+          opacity: 0.0,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        this.innerRingMesh = new THREE.Mesh(ringGeo, this.innerRingMat);
+        this.portalRoot.add(this.innerRingMesh);
+
+        // 3. 20 Sequential Volumetric Beams (Blue, Violet, Cyan, Pink, Cool White)
+        const beamPalette = [0x38bdf8, 0x8b5cf6, 0x22d3ee, 0xf472b6, 0xe0f2fe, 0x6366f1];
+        this.edmPalette = beamPalette;
+        this.strobeFixtures = [];
+        const beamCount = this.qualityScale < 1 ? 14 : 20;
+
+        const longBeamGeo = new THREE.PlaneGeometry(1.0, 1.0, 1, 1);
+        longBeamGeo.translate(0, 0.5, 0);
+
+        const spawnOrder = Array.from({ length: beamCount }, (_, idx) => idx);
+        for (let k = spawnOrder.length - 1; k > 0; k--) {
+          const r = (k * 7 + 3) % (k + 1);
+          [spawnOrder[k], spawnOrder[r]] = [spawnOrder[r], spawnOrder[k]];
+        }
+
+        for (let i = 0; i < beamCount; i++) {
+          const isOuter = i % 2 === 1;
+          const beamWidth = isOuter ? (2.2 + (i % 3) * 0.55) : (1.25 + (i % 4) * 0.35);
+          const beamLength = isOuter ? 17.5 : 14.5;
+
+          const baseColorHex = beamPalette[i % beamPalette.length];
+          const beamMat = new THREE.ShaderMaterial({
+            uniforms: {
+              uColor: { value: new THREE.Color(baseColorHex) },
+              uIntensity: { value: 0.0 },
+              uReach: { value: 0.0 },
+              uTime: { value: i * 1.1 },
+            },
+            vertexShader: `
+              varying vec2 vUv;
+              void main() {
+                vUv = uv;
+                gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+              }
+            `,
+            fragmentShader: `
+              uniform vec3 uColor;
+              uniform float uIntensity;
+              uniform float uReach;
+              uniform float uTime;
+              varying vec2 vUv;
+
+              void main() {
+                float reachMask = smoothstep(uReach + 0.05, max(0.0, uReach - 0.25), vUv.y);
+                float maxHalfW = mix(0.05, 0.50, vUv.y);
+                float distFromCenter = abs(vUv.x - 0.5);
+                float radialMask = smoothstep(maxHalfW, maxHalfW * 0.14, distFromCenter);
+                float longitudinalFade = pow(1.0 - vUv.y, 1.45) * smoothstep(0.0, 0.06, vUv.y);
+                float shimmer = 0.88 + 0.12 * sin(vUv.y * 8.0 - uTime * 2.5);
+
+                float alpha = radialMask * longitudinalFade * reachMask * shimmer * uIntensity;
+                vec3 coreTint = mix(uColor, vec3(0.95, 0.97, 1.0), (1.0 - vUv.y) * 0.30);
+                gl_FragColor = vec4(coreTint, alpha);
+              }
+            `,
+            transparent: true,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+            blending: THREE.AdditiveBlending,
+          });
+
+          const pivot = new THREE.Group();
+          pivot.position.set(0, 0, (i % 4) * 0.05);
+
+          const beamMesh = new THREE.Mesh(longBeamGeo, beamMat);
+          beamMesh.scale.set(beamWidth, beamLength, 1);
+          pivot.add(beamMesh);
+          this.portalRoot.add(pivot);
+
+          const targetRadialAngle = (i / beamCount) * Math.PI * 2;
+          const upwardAngle = ((i / (beamCount - 1)) - 0.5) * 0.36;
+          const spawnTime = 0.20 + spawnOrder[i] * 0.016;
+
+          this.strobeFixtures.push({
+            pivot,
+            beamMesh,
+            beamMat,
+            spawnTime,
+            upwardAngle,
+            targetRadialAngle,
+            upwardSpeedMod: 0.94 + (i % 4) * 0.05,
+            rotSpeed: (i % 2 === 0 ? 1 : -1) * (0.14 + (i % 3) * 0.04),
+            swayAmp: 0.16 + (i % 3) * 0.04,
+            swaySpeed: 0.75 + (i % 4) * 0.15,
+            phase: i * 0.85,
+            pulseSpeed: 1.5 + (i % 5) * 0.35,
+            burstEnergy: 0.0,
+            nextBurstTime: 0.95 + (i % 6) * 0.22,
+            colorOffset: i,
+            beamPalette,
+          });
+        }
+      }
+
+      startStrobe() {
+        const isResumingDuringPersistence =
+          (this.strobeState === 'persisting' || this.strobeState === 'active') &&
+          this.strobeMasterFade > 0.15;
+
+        this.strobeState = 'active';
+        this.strobePersistTimer = 0;
+        this.targetStrobeFade = 1.0;
+        this.strobeGroup.visible = true;
+
+        if (!isResumingDuringPersistence) {
+          this.strobeTimer = 0;
+          this.globalBurstEnergy = 0;
+          this.nextGlobalBurstTime = 0.90;
+          this.strobeFixtures.forEach((f, idx) => {
+            f.burstEnergy = 0;
+            f.nextBurstTime = 0.95 + (idx % 6) * 0.16;
+          });
+        }
+        compositor.setBackgroundDarkness(0.86);
+      }
+
+      stopStrobe() {
+        if (this.strobeState === 'active') {
+          this.strobeState = 'persisting';
+          this.strobePersistTimer = 0;
+          this.targetStrobeFade = 1.0;
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // EFFECT 4: ✌🏻✌🏻 3D CONFETTI CELEBRATION (INSTANCED MESH POOL)
+      // -----------------------------------------------------------------------
+      buildConfettiPool() {
+        const count = Math.floor(165 * this.qualityScale);
+        const geo = new THREE.PlaneGeometry(0.24, 0.13);
+        const mat = new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          roughness: 0.35,
+          metalness: 0.18,
+          side: THREE.DoubleSide,
+        });
+
+        this.confettiMesh = new THREE.InstancedMesh(geo, mat, count);
+        this.confettiMesh.visible = false;
+        this.confettiMesh.frustumCulled = false;
+        this.fgScene.add(this.confettiMesh);
+
+        const palette = [
+          new THREE.Color(0x38bdf8),
+          new THREE.Color(0xf43f5e),
+          new THREE.Color(0xfacc15),
+          new THREE.Color(0x4ade80),
+          new THREE.Color(0xc084fc),
+          new THREE.Color(0xfb923c),
+        ];
+
+        this.confettiPieces = [];
+        for (let i = 0; i < count; i++) {
+          this.confettiMesh.setColorAt(i, palette[i % palette.length]);
+          this.confettiPieces.push({
+            active: false,
+            pos: new THREE.Vector3(),
+            vel: new THREE.Vector3(),
+            rot: new THREE.Euler(),
+            rotVel: new THREE.Vector3(),
+            scaleX: 0.8 + (i % 4) * 0.22,
+            scaleY: 0.7 + (i % 3) * 0.28,
+            swayPhase: Math.random() * Math.PI * 2,
+          });
+        }
+        if (this.confettiMesh.instanceColor) {
+          this.confettiMesh.instanceColor.needsUpdate = true;
+        }
+      }
+
+      launchConfetti() {
+        this.confettiMesh.visible = true;
+        const { width, height } = this.getVisibleDimensionsAtZ(2.5);
+        for (let i = 0; i < this.confettiPieces.length; i++) {
+          const p = this.confettiPieces[i];
+          p.active = true;
+          p.pos.set(
+            (Math.random() - 0.5) * width * 1.15,
+            height * 0.52 + Math.random() * 4.5,
+            1.5 + Math.random() * 2.8
+          );
+          p.vel.set(
+            (Math.random() - 0.5) * 2.2,
+            -(2.2 + Math.random() * 3.4),
+            (Math.random() - 0.5) * 0.8
+          );
+          p.rot.set(
+            Math.random() * Math.PI,
+            Math.random() * Math.PI,
+            Math.random() * Math.PI
+          );
+          p.rotVel.set(
+            (Math.random() - 0.5) * 9,
+            (Math.random() - 0.5) * 9,
+            (Math.random() - 0.5) * 9
+          );
+        }
+      }
+
+      // -----------------------------------------------------------------------
+      // MAIN ANIMATION TICK
+      // -----------------------------------------------------------------------
+      update() {
+        const dt = Math.min(this.clock.getDelta(), 0.05);
+        const elapsed = this.clock.getElapsedTime();
+
+        // 1. Update Full-Screen Light Gray Storm Cloud & Dual-Depth Rain
+        this.stormIntensity += (this.targetStormIntensity - this.stormIntensity) * 0.07;
+        if (this.stormIntensity > 0.005) {
+          this.stormGroup.visible = true;
+          this.bgRainMesh.visible = true;
+          this.fgRainMesh.visible = true;
+
+          for (let i = 0; i < this.cloudMaterials.length; i++) {
+            this.cloudMaterials[i].opacity = this.stormIntensity * 0.90;
+          }
+
+          const headShiftX = (APP_STATE.headTargetNorm.x - 0.5) * 2.2;
+          for (let i = 0; i < this.cloudPuffs.length; i++) {
+            const p = this.cloudPuffs[i];
+            const driftX = Math.sin(elapsed * p.driftSpeed + p.phase) * 0.35 + headShiftX * (0.4 + p.layer * 0.2);
+            const bobY = Math.cos(elapsed * 0.65 + p.phase) * 0.08;
+            p.mesh.position.set(p.basePos.x + driftX, p.basePos.y + bobY, p.basePos.z);
+
+            const breathe = 1.0 + Math.sin(elapsed * 0.9 + p.phase) * 0.04;
+            const grow = 0.82 + 0.18 * this.stormIntensity;
+            p.mesh.scale.set(p.baseScaleX * breathe * grow, p.baseScaleY * breathe * grow, p.baseScaleZ * grow);
+          }
+
+          const bgBounds = this.getVisibleDimensionsAtZ(-2.2);
+          const bgTopY = bgBounds.height * 0.52;
+          const bgBotY = -bgBounds.height * 0.58;
+          this.bgRainMesh.material.opacity = 0.48 * this.stormIntensity;
+
+          for (let i = 0; i < this.bgRainDrops.length; i++) {
+            const d = this.bgRainDrops[i];
+            d.y -= d.speed * dt;
+            d.x -= 0.85 * dt;
+            if (d.y < bgBotY) {
+              d.y = bgTopY + Math.random() * 2.5;
+              d.x = (Math.random() - 0.5) * bgBounds.width * 1.25;
+            }
+            this.dummy.position.set(d.x, d.y, d.z);
+            this.dummy.rotation.set(0, 0, -0.07);
+            this.dummy.scale.set(d.scaleX, d.scaleY, d.scaleX);
+            this.dummy.updateMatrix();
+            this.bgRainMesh.setMatrixAt(i, this.dummy.matrix);
+          }
+          this.bgRainMesh.instanceMatrix.needsUpdate = true;
+
+          const fgBounds = this.getVisibleDimensionsAtZ(2.5);
+          const fgTopY = fgBounds.height * 0.55;
+          const fgBotY = -fgBounds.height * 0.60;
+          this.fgRainMesh.material.opacity = 0.36 * this.stormIntensity;
+
+          for (let i = 0; i < this.fgRainDrops.length; i++) {
+            const d = this.fgRainDrops[i];
+            d.y -= d.speed * dt;
+            d.x -= 1.05 * dt;
+            if (d.y < fgBotY) {
+              d.y = fgTopY + Math.random() * 2.2;
+              d.x = (Math.random() - 0.5) * fgBounds.width * 1.2;
+            }
+            this.dummy.position.set(d.x, d.y, d.z);
+            this.dummy.rotation.set(0, 0, -0.07);
+            this.dummy.scale.set(d.scaleX, d.scaleY, d.scaleX);
+            this.dummy.updateMatrix();
+            this.fgRainMesh.setMatrixAt(i, this.dummy.matrix);
+          }
+          this.fgRainMesh.instanceMatrix.needsUpdate = true;
+        } else {
+          this.stormGroup.visible = false;
+          this.bgRainMesh.visible = false;
+          this.fgRainMesh.visible = false;
+        }
+
+        // 2. Update 6 Pure Red Matte-Satin Foreground Hearts (Pooled)
+        for (let i = 0; i < this.heartPool.length; i++) {
+          const h = this.heartPool[i];
+          if (!h.active) continue;
+
+          h.age += dt;
+          const lifeRatio = h.age / h.maxAge;
+
+          if (lifeRatio >= 1.0) {
+            h.active = false;
+            h.mesh.visible = false;
+            continue;
+          }
+
+          const swayX = Math.sin(elapsed * 2.8 + h.swayPhase) * 0.40;
+          h.mesh.position.x += (h.vx + swayX) * dt;
+          h.mesh.position.y += h.vy * (1.0 - lifeRatio * 0.35) * dt;
+          h.mesh.position.z += h.vz * (1.0 - lifeRatio * 0.5) * dt;
+          h.mesh.rotation.y += h.rotSpeed * dt;
+          h.mesh.rotation.x = 0.08 + Math.sin(elapsed * 2.1 + h.swayPhase) * 0.10;
+          h.mesh.rotation.z = Math.sin(elapsed * 2.4 + h.swayPhase) * 0.14;
+
+          let s = h.maxScale;
+          if (lifeRatio < 0.16) {
+            s = h.maxScale * (lifeRatio / 0.16);
+          } else if (lifeRatio > 0.55) {
+            const shrinkT = (lifeRatio - 0.55) / 0.45;
+            s = h.maxScale * (1.0 - shrinkT * 0.72);
+            h.mat.opacity = 1.0 - shrinkT;
+          }
+          h.mesh.scale.setScalar(Math.max(0.01, s));
+        }
+
+        // 3. Update Strobe Choreography + 2.5s Release Persistence
+        if (this.strobeState === 'persisting') {
+          this.strobePersistTimer += dt;
+          if (this.strobePersistTimer >= this.strobePersistDuration) {
+            this.strobeState = 'idle';
+            this.targetStrobeFade = 0.0;
+            if (this.targetStormIntensity <= 0) {
+              compositor.setBackgroundDarkness(0.0);
+            }
+          }
+        }
+
+        const isStrobeRunning = this.strobeState === 'active' || this.strobeState === 'persisting';
+        const fadeStep = isStrobeRunning
+          ? Math.min(1, dt * 9.0)
+          : Math.min(1, dt * 6.0);
+        this.strobeMasterFade += (this.targetStrobeFade - this.strobeMasterFade) * fadeStep;
+
+        if (this.strobeMasterFade > 0.005) {
+          this.strobeGroup.visible = true;
+          if (isStrobeRunning) {
+            this.strobeTimer += dt;
+          }
+          const t = this.strobeTimer;
+
+          const orbAppear   = this.smoothRange(t, 0.0, 0.22);
+          const upwardSurge = this.smoothRange(t, 0.45, 0.75);
+          const radialBurst = this.easeInOutCubic((t - 0.75) / 0.50);
+          const sustainMode = this.smoothRange(t, 1.15, 1.50);
+
+          const bodyWorld = this.screenToWorld(APP_STATE.headTargetNorm.x, 0.52, -4.4);
+          this.portalRoot.position.x += (bodyWorld.x * 0.35 - this.portalRoot.position.x) * 0.08;
+
+          const baseOrbScale = 0.26 * orbAppear + 0.34 * upwardSurge + 0.16 * radialBurst;
+          const portalScale = baseOrbScale + Math.sin(elapsed * 2.2) * 0.015 + this.globalBurstEnergy * 0.03;
+          this.portalMesh.scale.set(portalScale, portalScale, 1);
+
+          const orbOpacity = (0.36 * orbAppear + 0.24 * upwardSurge + 0.12 * radialBurst) * this.strobeMasterFade;
+          this.portalMat.uniforms.uTime.value = elapsed;
+          this.portalMat.uniforms.uFade.value = orbOpacity;
+          this.portalMat.uniforms.uOrbPresence.value = Math.min(0.82, 0.42 * orbAppear + 0.40 * upwardSurge);
+          this.portalMat.uniforms.uColorMix.value = Math.min(1.0, 0.35 * orbAppear + 0.45 * upwardSurge + 0.20 * radialBurst);
+          this.portalMat.uniforms.uWaveStrength.value = Math.min(0.75, 0.25 * upwardSurge + 0.50 * radialBurst);
+
+          if (isStrobeRunning && t >= 0.85 && this.strobeTimer >= this.nextGlobalBurstTime) {
+            this.globalBurstEnergy = 0.32 + Math.random() * 0.18;
+            this.nextGlobalBurstTime = this.strobeTimer + 0.65 + Math.random() * 0.45;
+
+            const burstHex = this.edmPalette[Math.floor(Math.random() * this.edmPalette.length)];
+            this.portalMat.uniforms.uBurstColor.value.setHex(burstHex);
+            this.innerRingMat.color.setHex(burstHex);
+          }
+          this.globalBurstEnergy *= Math.exp(-dt * 4.5);
+          this.portalMat.uniforms.uBurst.value = this.globalBurstEnergy;
+
+          this.innerRingMesh.rotation.z = elapsed * (0.45 + radialBurst * 0.35);
+          const ringScale = (0.42 * orbAppear + 0.38 * upwardSurge + 0.15 * radialBurst) + Math.sin(elapsed * 2.6) * 0.05;
+          this.innerRingMesh.scale.set(ringScale, ringScale, 1);
+          this.innerRingMat.opacity = (0.16 * orbAppear + 0.12 * radialBurst + this.globalBurstEnergy * 0.18) * this.strobeMasterFade;
+
+          for (let i = 0; i < this.strobeFixtures.length; i++) {
+            const f = this.strobeFixtures[i];
+
+            const localSpawnProgress = this.easeOutCubic((t - f.spawnTime) / 0.20);
+            if (localSpawnProgress <= 0.001) {
+              f.beamMat.uniforms.uIntensity.value = 0;
+              f.beamMat.uniforms.uReach.value = 0;
+              continue;
+            }
+
+            const upwardLocal = this.easeOutCubic(((t - 0.45) * f.upwardSpeedMod) / 0.30);
+            const reach = Math.min(1.0, 0.32 * localSpawnProgress + 0.68 * upwardLocal);
+
+            const dynamicTargetAngle = f.targetRadialAngle
+              + elapsed * f.rotSpeed * sustainMode
+              + Math.sin(elapsed * f.swaySpeed + f.phase) * f.swayAmp * radialBurst;
+            const upwardSway = Math.sin(elapsed * 2.2 + f.phase) * 0.05 * (1.0 - radialBurst);
+            const currentAngle = this.shortestAngleLerp(
+              f.upwardAngle + upwardSway,
+              dynamicTargetAngle,
+              radialBurst
+            );
+            f.pivot.rotation.z = currentAngle;
+
+            if (isStrobeRunning && t >= 0.85 && this.strobeTimer >= f.nextBurstTime) {
+              f.burstEnergy = 0.22 + Math.random() * 0.22;
+              f.nextBurstTime = this.strobeTimer + 0.55 + Math.random() * 0.75;
+
+              const nextColor = f.beamPalette[(f.colorOffset + Math.floor(elapsed * 2.2)) % f.beamPalette.length];
+              f.beamMat.uniforms.uColor.value.setHex(nextColor);
+            }
+            f.burstEnergy *= Math.exp(-dt * 5.5);
+
+            const baseSoftGlow = 0.14 + 0.06 * upwardLocal;
+            const gentlePulse = 0.05 * (0.5 + 0.5 * Math.sin(elapsed * f.pulseSpeed + f.phase));
+            const rawIntensity = (baseSoftGlow + gentlePulse + f.burstEnergy * 0.28) * localSpawnProgress;
+            const finalIntensity = Math.min(0.36, rawIntensity) * this.strobeMasterFade;
+
+            f.beamMat.uniforms.uReach.value = reach;
+            f.beamMat.uniforms.uIntensity.value = finalIntensity;
+          }
+        } else {
+          this.strobeGroup.visible = false;
+        }
+
+        // 4. Update Instanced Confetti Pool (Layer 5 Foreground)
+        let anyConfettiAlive = false;
+        if (this.confettiMesh.visible) {
+          const { height } = this.getVisibleDimensionsAtZ(2.5);
+          const bottomLimit = -height * 0.62;
+
+          for (let i = 0; i < this.confettiPieces.length; i++) {
+            const p = this.confettiPieces[i];
+            if (!p.active) {
+              this.dummy.position.set(0, -999, 0);
+              this.dummy.scale.setScalar(0.001);
+              this.dummy.updateMatrix();
+              this.confettiMesh.setMatrixAt(i, this.dummy.matrix);
+              continue;
+            }
+
+            anyConfettiAlive = true;
+            p.vel.y -= 2.9 * dt;
+            const windX = Math.sin(elapsed * 2.8 + p.swayPhase) * 1.45;
+            p.pos.x += (p.vel.x + windX) * dt;
+            p.pos.y += p.vel.y * dt;
+            p.pos.z += p.vel.z * dt;
+
+            p.rot.x += p.rotVel.x * dt;
+            p.rot.y += p.rotVel.y * dt;
+            p.rot.z += p.rotVel.z * dt;
+
+            if (p.pos.y < bottomLimit) {
+              p.active = false;
+            }
+
+            this.dummy.position.copy(p.pos);
+            this.dummy.rotation.copy(p.rot);
+            this.dummy.scale.set(p.scaleX, p.scaleY, 1);
+            this.dummy.updateMatrix();
+            this.confettiMesh.setMatrixAt(i, this.dummy.matrix);
+          }
+
+          this.confettiMesh.instanceMatrix.needsUpdate = true;
+          if (!anyConfettiAlive) {
+            this.confettiMesh.visible = false;
+          }
+        }
+
+        this.bgRenderer.render(this.bgScene, this.camera);
+        this.fgRenderer.render(this.fgScene, this.camera);
+      }
+
+      stopLoopingEffects() {
+        this.targetStormIntensity = 0.0;
+        this.stopStrobe();
+        if (this.strobeState === 'idle') {
+          compositor.setBackgroundDarkness(0.0);
+        }
+      }
+
+      resetAll() {
+        this.targetStormIntensity = 0;
+        this.stormIntensity = 0;
+        this.stormGroup.visible = false;
+        this.bgRainMesh.visible = false;
+        this.fgRainMesh.visible = false;
+
+        this.clearHearts();
+
+        this.strobeState = 'idle';
+        this.strobePersistTimer = 0;
+        this.targetStrobeFade = 0;
+        this.strobeMasterFade = 0;
+        this.globalBurstEnergy = 0;
+        this.strobeGroup.visible = false;
+        if (this.portalMat) {
+          this.portalMat.uniforms.uFade.value = 0;
+          this.portalMat.uniforms.uBurst.value = 0;
+        }
+        if (this.innerRingMat) {
+          this.innerRingMat.opacity = 0;
+        }
+
+        this.confettiPieces.forEach(p => { p.active = false; });
+        this.confettiMesh.visible = false;
+
+        compositor.setBackgroundDarkness(0.0);
+      }
+    }
+
+    const vfxEngine = new DualLayerReaction3DEngine(DOM.threeBgCanvas, DOM.threeFgCanvas);
+
+    // ---------------------------------------------------------------------------
+    // 5. MEDIAPIPE HANDS & TWO-HAND GESTURE CLASSIFIER
+    // ---------------------------------------------------------------------------
+    const landmarkCtx = DOM.landmarkCanvas.getContext('2d');
+    const HAND_CONNECTIONS = [
+      [0,1],[1,2],[2,3],[3,4],
+      [0,5],[5,6],[6,7],[7,8],
+      [5,9],[9,10],[10,11],[11,12],
+      [9,13],[13,14],[14,15],[15,16],
+      [13,17],[17,18],[18,19],[19,20],[0,17]
+    ];
+
+    function dist2D(a, b) {
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    }
+
+    function isFingerExtended(lm, tipIdx, pipIdx, mcpIdx) {
+      const wrist = lm[0];
+      return dist2D(lm[tipIdx], wrist) > dist2D(lm[pipIdx], wrist) * 1.12 &&
+             dist2D(lm[tipIdx], wrist) > dist2D(lm[mcpIdx], wrist) * 1.18;
+    }
+
+    function isFingerCurled(lm, tipIdx, pipIdx) {
+      const wrist = lm[0];
+      return dist2D(lm[tipIdx], wrist) < dist2D(lm[pipIdx], wrist) * 1.05;
+    }
+
+    function classifySingleHand(lm) {
+      const indexExt  = isFingerExtended(lm, 8, 6, 5);
+      const middleExt = isFingerExtended(lm, 12, 10, 9);
+      const ringExt   = isFingerExtended(lm, 16, 14, 13);
+      const pinkyExt  = isFingerExtended(lm, 20, 18, 17);
+
+      const indexCurl  = isFingerCurled(lm, 8, 6);
+      const middleCurl = isFingerCurled(lm, 12, 10);
+      const ringCurl   = isFingerCurled(lm, 16, 14);
+      const pinkyCurl  = isFingerCurled(lm, 20, 18);
+
+      // 1. Peace Sign ✌🏻: Index & Middle extended, Ring & Pinky curled
+      if (indexExt && middleExt && ringCurl && pinkyCurl) {
+        return 'peace';
+      }
+
+      // 2. Love / Rock Gesture 🤟🏻: Index & Pinky extended, Middle & Ring curled
+      const thumbOut = dist2D(lm[4], lm[5]) > dist2D(lm[3], lm[5]) * 1.05;
+      if (indexExt && pinkyExt && middleCurl && ringCurl && thumbOut) {
+        return 'rock_love';
+      }
+
+      // 3. Thumbs Down 👎🏻: Thumb tip pointing downward below IP/MCP, 4 fingers curled
+      const thumbPointingDown =
+        lm[4].y > lm[3].y + 0.03 &&
+        lm[4].y > lm[2].y + 0.05 &&
+        lm[4].y > lm[5].y + 0.02;
+      if (thumbPointingDown && indexCurl && middleCurl && ringCurl && pinkyCurl) {
+        return 'thumbs_down';
+      }
+
+      return 'other';
+    }
+
+    function detectTwoHandedGesture(handA, handB) {
+      // Check 🫶🏻 Heart Hands first (two hands forming C-curves with touching index & thumb tips)
+      const indexTipDist = dist2D(handA[8], handB[8]);
+      const thumbTipDist = dist2D(handA[4], handB[4]);
+      const wristDist    = dist2D(handA[0], handB[0]);
+      const avgFingerLen = (dist2D(handA[0], handA[9]) + dist2D(handB[0], handB[9])) * 0.5;
+
+      const tipsClose = indexTipDist < avgFingerLen * 0.68 && thumbTipDist < avgFingerLen * 0.72;
+      const indexAboveThumb = ((handA[8].y + handB[8].y) * 0.5) < ((handA[4].y + handB[4].y) * 0.5) - 0.02;
+      const wristsSeparated = wristDist > indexTipDist * 0.85;
+
+      if (tipsClose && indexAboveThumb && wristsSeparated) {
+        return 'heart_hands';
+      }
+
+      const gA = classifySingleHand(handA);
+      const gB = classifySingleHand(handB);
+
+      if (gA === 'thumbs_down' && gB === 'thumbs_down') return 'thumbs_down';
+      if (gA === 'rock_love'   && gB === 'rock_love')   return 'rock_love';
+      if (gA === 'peace'       && gB === 'peace')       return 'peace_sign';
+
+      return null;
+    }
+
+    function drawHandLandmarks(multiHandLandmarks, multiHandedness) {
+      const w = DOM.landmarkCanvas.width;
+      const h = DOM.landmarkCanvas.height;
+      landmarkCtx.clearRect(0, 0, w, h);
+
+      if (!APP_STATE.showSkeletonHUD || !multiHandLandmarks) return;
+
+      multiHandLandmarks.forEach((lm, idx) => {
+        const label = multiHandedness?.[idx]?.label || 'Right';
+        const strokeColor = label === 'Left' ? 'rgba(56, 189, 248, 0.75)' : 'rgba(244, 114, 182, 0.75)';
+
+        landmarkCtx.lineWidth = 2;
+        landmarkCtx.strokeStyle = strokeColor;
+        HAND_CONNECTIONS.forEach(([i, j]) => {
+          landmarkCtx.beginPath();
+          landmarkCtx.moveTo(lm[i].x * w, lm[i].y * h);
+          landmarkCtx.lineTo(lm[j].x * w, lm[j].y * h);
+          landmarkCtx.stroke();
+        });
+
+        lm.forEach((pt, pIdx) => {
+          landmarkCtx.beginPath();
+          landmarkCtx.arc(pt.x * w, pt.y * h, pIdx === 4 || pIdx === 8 ? 4.5 : 2.5, 0, Math.PI * 2);
+          landmarkCtx.fillStyle = pIdx === 4 || pIdx === 8 ? '#ffffff' : strokeColor;
+          landmarkCtx.fill();
+        });
+      });
+    }
+
+    // ---------------------------------------------------------------------------
+    // 6. GESTURE STATE MACHINE (DEBOUNCE, ANTI-RETRIGGER & SMOOTH TRANSITIONS)
+    // ---------------------------------------------------------------------------
+    function updateGuideHighlight(activeKey) {
+      ['thumbs_down', 'heart_hands', 'rock_love', 'peace_sign'].forEach(key => {
+        const el = document.getElementById(`guide-${key}`);
+        if (!el) return;
+        if (key === activeKey) {
+          el.classList.add('border-sky-400', 'bg-sky-500/20', 'text-white', 'scale-105');
+          el.classList.remove('border-transparent', 'text-slate-300');
+        } else {
+          el.classList.remove('border-sky-400', 'bg-sky-500/20', 'text-white', 'scale-105');
+          el.classList.add('border-transparent', 'text-slate-300');
+        }
+      });
+    }
+
+    function executeReaction(gestureKey) {
+      if (APP_STATE.activeReaction && APP_STATE.activeReaction !== gestureKey) {
+        vfxEngine.stopLoopingEffects();
+        sfx.stopLoopingSounds();
+      }
+
+      APP_STATE.activeReaction = gestureKey;
+      APP_STATE.isGestureStillHeld = true;
+      APP_STATE.lastTriggerTimestamp = performance.now();
+
+      const meta = GESTURE_META[gestureKey];
+      DOM.activeGestureLabel.textContent = meta.label;
+      DOM.gestureIconMini.textContent = meta.icon;
+      updateGuideHighlight(gestureKey);
+
+      if (gestureKey === 'thumbs_down') {
+        vfxEngine.triggerStorm();
+        sfx.playThunderAndRain();
+      } else if (gestureKey === 'heart_hands') {
+        vfxEngine.spawnSixRedHearts(APP_STATE.handsCenterNorm.x, APP_STATE.handsCenterNorm.y);
+        sfx.playHeartChime();
+      } else if (gestureKey === 'rock_love') {
+        vfxEngine.startStrobe();
+        sfx.startConcertSynth();
+      } else if (gestureKey === 'peace_sign') {
+        vfxEngine.launchConfetti();
+        sfx.playConfettiPop();
+      }
+    }
+
+    function clearActiveReactionState() {
+      APP_STATE.activeReaction = null;
+      APP_STATE.isGestureStillHeld = false;
+      vfxEngine.stopLoopingEffects();
+      sfx.stopLoopingSounds();
+      DOM.activeGestureLabel.textContent = 'Menunggu Gestur...';
+      DOM.gestureIconMini.textContent = '✨';
+      updateGuideHighlight(null);
+    }
+
+    function updateGestureStateMachine(detectedGesture, bothHandsPresent) {
+      const now = performance.now();
+      const ringCircumference = 56.55;
+
+      if (!bothHandsPresent || !detectedGesture) {
+        APP_STATE.candidateGesture = null;
+        APP_STATE.candidateHoldStart = 0;
+        DOM.holdProgressRing.style.strokeDashoffset = ringCircumference;
+
+        if (APP_STATE.activeReaction) {
+          if (APP_STATE.gestureLostTimestamp === 0) {
+            APP_STATE.gestureLostTimestamp = now;
+          } else if (now - APP_STATE.gestureLostTimestamp > APP_STATE.GRACE_PERIOD_MS) {
+            clearActiveReactionState();
+            APP_STATE.gestureLostTimestamp = 0;
+          }
+        }
+        return;
+      }
+
+      APP_STATE.gestureLostTimestamp = 0;
+
+      // Anti-retrigger: if same gesture is still held after triggering, keep sustained effects alive without re-spawning
+      if (APP_STATE.activeReaction === detectedGesture && APP_STATE.isGestureStillHeld) {
+        DOM.holdProgressRing.style.strokeDashoffset = 0;
+        return;
+      }
+
+      // Cooldown guard
+      if (now - APP_STATE.lastTriggerTimestamp < APP_STATE.COOLDOWN_MS) {
+        return;
+      }
+
+      if (APP_STATE.candidateGesture !== detectedGesture) {
+        APP_STATE.candidateGesture = detectedGesture;
+        APP_STATE.candidateHoldStart = now;
+        DOM.holdProgressRing.style.strokeDashoffset = ringCircumference;
+        return;
+      }
+
+      const elapsedHold = now - APP_STATE.candidateHoldStart;
+      const progress = Math.min(1, elapsedHold / APP_STATE.HOLD_TO_TRIGGER_MS);
+      DOM.holdProgressRing.style.strokeDashoffset = ringCircumference * (1 - progress);
+
+      if (progress >= 1) {
+        executeReaction(detectedGesture);
+        APP_STATE.candidateGesture = null;
+        APP_STATE.candidateHoldStart = 0;
+      }
+    }
+
+    // ---------------------------------------------------------------------------
+    // 7. MEDIAPIPE SEQUENTIAL INITIALIZATION & CAMERA PIPELINE
+    // ---------------------------------------------------------------------------
+    let mpHands = null;
+    let mpSegmentation = null;
+    let mpReady = false;
+
+    async function initMediaPipeModels() {
+      if (mpReady) return;
+
+      mpHands = new Hands({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${file}`
+      });
+      mpHands.setOptions({
+        maxNumHands: 2,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.65,
+        minTrackingConfidence: 0.60,
+      });
+      mpHands.onResults(onHandsResults);
+      await mpHands.initialize();
+
+      mpSegmentation = new SelfieSegmentation({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation@0.1.1675465747/${file}`
+      });
+      mpSegmentation.setOptions({
+        modelSelection: 1,
+        selfieMode: false,
+      });
+      mpSegmentation.onResults((results) => {
+        if (results && results.segmentationMask) {
+          compositor.updateMask(results.segmentationMask);
+        }
+      });
+      await mpSegmentation.initialize();
+
+      mpReady = true;
+    }
+
+    function updateHandBadges(leftFound, rightFound) {
+      APP_STATE.leftHandDetected = leftFound;
+      APP_STATE.rightHandDetected = rightFound;
+
+      if (leftFound) {
+        DOM.leftHandBadge.classList.add('text-sky-300', 'border-sky-400/50', 'bg-sky-500/15');
+        DOM.leftHandBadge.classList.remove('text-slate-400');
+        DOM.leftHandDot.classList.add('bg-sky-400');
+        DOM.leftHandDot.classList.remove('bg-slate-600');
+      } else {
+        DOM.leftHandBadge.classList.remove('text-sky-300', 'border-sky-400/50', 'bg-sky-500/15');
+        DOM.leftHandBadge.classList.add('text-slate-400');
+        DOM.leftHandDot.classList.remove('bg-sky-400');
+        DOM.leftHandDot.classList.add('bg-slate-600');
+      }
+
+      if (rightFound) {
+        DOM.rightHandBadge.classList.add('text-pink-300', 'border-pink-400/50', 'bg-pink-500/15');
+        DOM.rightHandBadge.classList.remove('text-slate-400');
+        DOM.rightHandDot.classList.add('bg-pink-400');
+        DOM.rightHandDot.classList.remove('bg-slate-600');
+      } else {
+        DOM.rightHandBadge.classList.remove('text-pink-300', 'border-pink-400/50', 'bg-pink-500/15');
+        DOM.rightHandBadge.classList.add('text-slate-400');
+        DOM.rightHandDot.classList.remove('bg-pink-400');
+        DOM.rightHandDot.classList.add('bg-slate-600');
+      }
+    }
+
+    function onHandsResults(results) {
+      const landmarks = results.multiHandLandmarks || [];
+      const handedness = results.multiHandedness || [];
+
+      drawHandLandmarks(landmarks, handedness);
+
+      let leftFound = false;
+      let rightFound = false;
+
+      // Mirror video flips apparent left/right on screen
+      handedness.forEach((h) => {
+        if (h.label === 'Right') leftFound = true;
+        if (h.label === 'Left') rightFound = true;
+      });
+      if (landmarks.length >= 2 && (!leftFound || !rightFound)) {
+        leftFound = true;
+        rightFound = true;
+      }
+
+      updateHandBadges(leftFound, rightFound);
+
+      if (landmarks.length >= 2) {
+        const h0 = landmarks[0];
+        const h1 = landmarks[1];
+
+        // Convert raw video X to mirrored screen normalized X
+        const avgRawX = (h0[9].x + h1[9].x) * 0.5;
+        const avgRawY = (h0[9].y + h1[9].y) * 0.5;
+        APP_STATE.handsCenterNorm.x = 1.0 - avgRawX;
+        APP_STATE.handsCenterNorm.y = avgRawY;
+        APP_STATE.headTargetNorm.x += ((1.0 - avgRawX) - APP_STATE.headTargetNorm.x) * 0.12;
+
+        const gesture = detectTwoHandedGesture(h0, h1);
+        updateGestureStateMachine(gesture, true);
+      } else {
+        updateGestureStateMachine(null, false);
+      }
+    }
+
+    // ---------------------------------------------------------------------------
+    // 8. MAIN RENDER & AI TRACKING LOOP
+    // ---------------------------------------------------------------------------
+    let frameCount = 0;
+    let lastFpsTime = performance.now();
+
+    async function processVisionFrame() {
+      if (!APP_STATE.isCameraRunning || !mpReady || APP_STATE.isProcessingFrame) return;
+      if (DOM.video.readyState < 2) return;
+
+      APP_STATE.isProcessingFrame = true;
+      try {
+        await mpHands.send({ image: DOM.video });
+        await mpSegmentation.send({ image: DOM.video });
+      } catch (err) {
+        // Ignore transient frame drop during stream stop
+      } finally {
+        APP_STATE.isProcessingFrame = false;
+      }
+    }
+
+    function mainLoop() {
+      requestAnimationFrame(mainLoop);
+
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+
+      if (DOM.landmarkCanvas.width !== w || DOM.landmarkCanvas.height !== h) {
+        DOM.landmarkCanvas.width = w;
+        DOM.landmarkCanvas.height = h;
+      }
+
+      compositor.render(w, h);
+      vfxEngine.update();
+
+      if (APP_STATE.isCameraRunning) {
+        processVisionFrame();
+      }
+
+      frameCount++;
+      const now = performance.now();
+      if (now - lastFpsTime >= 1000) {
+        DOM.fpsCounter.textContent = `${frameCount} FPS`;
+        frameCount = 0;
+        lastFpsTime = now;
+      }
+    }
+
+    // ---------------------------------------------------------------------------
+    // 9. CAMERA START / STOP & UI CONTROLS
+    // ---------------------------------------------------------------------------
+    async function startCamera() {
+      try {
+        DOM.errorBox.classList.add('hidden');
+        DOM.camStatusText.textContent = 'Memuat AI & Kamera...';
+        DOM.heroStartBtn.disabled = true;
+        DOM.btnCamera.disabled = true;
+
+        sfx.ensureContext();
+        await initMediaPipeModels();
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: 'user',
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+          audio: false,
+        });
+
+        APP_STATE.stream = stream;
+        DOM.video.srcObject = stream;
+        await DOM.video.play();
+
+        APP_STATE.isCameraRunning = true;
+        compositor.resize(window.innerWidth, window.innerHeight);
+
+        DOM.welcomeOverlay.classList.add('opacity-0', 'pointer-events-none', 'scale-95');
+        DOM.camStatusDot.classList.remove('bg-slate-500');
+        DOM.camStatusDot.classList.add('bg-emerald-400', 'animate-pulse-fast');
+        DOM.camStatusText.textContent = 'Kamera Aktif (AI Live)';
+
+        DOM.btnCameraIcon.textContent = 'videocam_off';
+        DOM.btnCameraLabel.textContent = 'Stop Camera';
+        DOM.btnCamera.classList.remove('bg-sky-500/20', 'border-sky-400/40', 'text-sky-300');
+        DOM.btnCamera.classList.add('bg-rose-500/20', 'border-rose-400/40', 'text-rose-300');
+        DOM.btnScreenshot.disabled = false;
+
+        showToast('Kamera & AI Hand Tracking aktif!', 'check_circle');
+      } catch (err) {
+        console.error('Camera initialization error:', err);
+        DOM.errorBox.classList.remove('hidden');
+        DOM.errorMessage.textContent =
+          err.name === 'NotAllowedError'
+            ? 'Akses kamera ditolak. Izinkan akses webcam di pengaturan browser Anda lalu coba lagi.'
+            : `Gagal mengakses kamera: ${err.message || 'Perangkat tidak ditemukan'}`;
+        DOM.camStatusText.textContent = 'Kamera Gagal';
+        DOM.welcomeOverlay.classList.remove('opacity-0', 'pointer-events-none', 'scale-95');
+      } finally {
+        DOM.heroStartBtn.disabled = false;
+        DOM.btnCamera.disabled = false;
+      }
+    }
+
+    function stopCamera() {
+      APP_STATE.isCameraRunning = false;
+      if (APP_STATE.stream) {
+        APP_STATE.stream.getTracks().forEach((t) => t.stop());
+        APP_STATE.stream = null;
+      }
+      DOM.video.srcObject = null;
+      clearActiveReactionState();
+      vfxEngine.resetAll();
+      updateHandBadges(false, false);
+      landmarkCtx.clearRect(0, 0, DOM.landmarkCanvas.width, DOM.landmarkCanvas.height);
+
+      DOM.welcomeOverlay.classList.remove('opacity-0', 'pointer-events-none', 'scale-95');
+      DOM.camStatusDot.classList.add('bg-slate-500');
+      DOM.camStatusDot.classList.remove('bg-emerald-400', 'animate-pulse-fast');
+      DOM.camStatusText.textContent = 'Kamera Standby';
+
+      DOM.btnCameraIcon.textContent = 'videocam';
+      DOM.btnCameraLabel.textContent = 'Start Camera';
+      DOM.btnCamera.classList.add('bg-sky-500/20', 'border-sky-400/40', 'text-sky-300');
+      DOM.btnCamera.classList.remove('bg-rose-500/20', 'border-rose-400/40', 'text-rose-300');
+      DOM.btnScreenshot.disabled = true;
+
+      showToast('Kamera dimatikan', 'videocam_off');
+    }
+
+    function captureScreenshot() {
+      if (!APP_STATE.isCameraRunning) return;
+
+      DOM.flash.style.opacity = '0.85';
+      setTimeout(() => { DOM.flash.style.opacity = '0'; }, 120);
+
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      const exportCanvas = document.createElement('canvas');
+      exportCanvas.width = w;
+      exportCanvas.height = h;
+      const ctx = exportCanvas.getContext('2d');
+
+      // Composite all 5 visual layers in exact order
+      ctx.drawImage(DOM.bgCameraCanvas, 0, 0, w, h);
+      ctx.drawImage(DOM.threeBgCanvas, 0, 0, w, h);
+      ctx.drawImage(DOM.personFgCanvas, 0, 0, w, h);
+      ctx.drawImage(DOM.threeFgCanvas, 0, 0, w, h);
+
+      const link = document.createElement('a');
+      link.download = `3d-gesture-reaction-${Date.now()}.png`;
+      link.href = exportCanvas.toDataURL('image/png');
+      link.click();
+
+      showToast('Screenshot berhasil disimpan!', 'photo_camera');
+    }
+
+    DOM.heroStartBtn.addEventListener('click', startCamera);
+    DOM.btnCamera.addEventListener('click', () => {
+      if (APP_STATE.isCameraRunning) stopCamera();
+      else startCamera();
+    });
+
+    DOM.btnScreenshot.addEventListener('click', captureScreenshot);
+
+    DOM.btnSkeleton.addEventListener('click', () => {
+      APP_STATE.showSkeletonHUD = !APP_STATE.showSkeletonHUD;
+      if (APP_STATE.showSkeletonHUD) {
+        DOM.btnSkeleton.classList.add('text-sky-300', 'border-sky-400/30');
+        DOM.btnSkeleton.classList.remove('text-slate-400');
+        showToast('Tracking HUD aktif', 'hub');
+      } else {
+        DOM.btnSkeleton.classList.remove('text-sky-300', 'border-sky-400/30');
+        DOM.btnSkeleton.classList.add('text-slate-400');
+        landmarkCtx.clearRect(0, 0, DOM.landmarkCanvas.width, DOM.landmarkCanvas.height);
+        showToast('Tracking HUD disembunyikan', 'visibility_off');
+      }
+    });
+
+    DOM.btnAudio.addEventListener('click', () => {
+      APP_STATE.isAudioEnabled = !APP_STATE.isAudioEnabled;
+      if (APP_STATE.isAudioEnabled) {
+        sfx.ensureContext();
+        DOM.btnAudioIcon.textContent = 'volume_up';
+        DOM.btnAudioIcon.classList.replace('text-slate-400', 'text-amber-400');
+        DOM.btnAudioLabel.textContent = 'SFX On';
+        showToast('Efek suara diaktifkan', 'volume_up');
+      } else {
+        sfx.stopLoopingSounds();
+        DOM.btnAudioIcon.textContent = 'volume_off';
+        DOM.btnAudioIcon.classList.replace('text-amber-400', 'text-slate-400');
+        DOM.btnAudioLabel.textContent = 'Muted';
+        showToast('Efek suara dibisukan', 'volume_off');
+      }
+    });
+
+    DOM.btnReset.addEventListener('click', () => {
+      clearActiveReactionState();
+      vfxEngine.resetAll();
+      showToast('Semua efek 3D di-reset', 'restart_alt');
+    });
+
+    DOM.btnFullscreen.addEventListener('click', async () => {
+      try {
+        if (!document.fullscreenElement) {
+          await document.documentElement.requestFullscreen();
+          DOM.btnFullscreenIcon.textContent = 'fullscreen_exit';
+        } else {
+          await document.exitFullscreen();
+          DOM.btnFullscreenIcon.textContent = 'fullscreen';
+        }
+      } catch (e) {
+        showToast('Mode layar penuh tidak didukung browser ini', 'warning');
+      }
+    });
+
+    document.addEventListener('fullscreenchange', () => {
+      DOM.btnFullscreenIcon.textContent = document.fullscreenElement ? 'fullscreen_exit' : 'fullscreen';
+      vfxEngine.onResize();
+    });
+
+    window.addEventListener('load', () => {
+      compositor.resize(window.innerWidth, window.innerHeight);
+      mainLoop();
+    });
+  </script>
+</body>
+</html>
